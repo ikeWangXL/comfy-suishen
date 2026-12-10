@@ -1,4 +1,5 @@
 import { performance } from 'node:perf_hooks';
+import QRCode from 'qrcode';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { sendSuccess } from '../http/envelope.js';
 import { httpError } from '../http/errors.js';
@@ -16,7 +17,9 @@ import {
 } from '../storage/filesystem.js';
 
 export interface LocalRoutesDeps {
+  remote: import('../p2p/remote.js').RemoteAccess;
   verifyToken: (token: string) => Promise<boolean>;
+  issueLoginCode: (token: string) => { value: string; expiresAt: number };
   gallery: GalleryStore;
   comfy: ComfyClient;
   backup: BackupStore;
@@ -46,6 +49,32 @@ export async function handleLocalRoutes(
 
   const pathname = url.pathname;
   const method = request.method ?? '';
+
+  if (method === 'POST' && pathname === '/local/api/p2p/off') {
+    await deps.remote.disable();
+    sendSuccess(response, { enabled: false }, requestId);
+    return;
+  }
+
+  if (method === 'POST' && pathname === '/local/api/login-code') {
+    const body = await readJsonBody(request, 1024);
+    const address = typeof body === 'object' && body !== null && 'address' in body ? body.address : null;
+    if (address === 'p2p') {
+      const invite = await deps.remote.invite();
+      const { value, expiresAt } = deps.issueLoginCode(request.headers.authorization!.split(/\s+/)[1]);
+      const image = await QRCode.toDataURL(invite + '|' + value, { width: 320 });
+      sendSuccess(response, { image, expiresAt }, requestId);
+      return;
+    }
+    if (!lanIpv4Addresses().some(ip => address === `http://${ip}:${deps.apiPort}`)) {
+      throw httpError('INVALID_REQUEST', '请选择控制台列出的局域网地址。');
+    }
+    // 此路由已通过回环和 Bearer 校验。控制台会话撤销后，其未用的码也失效。
+    const { value, expiresAt } = deps.issueLoginCode(request.headers.authorization!.split(/\s+/)[1]);
+    const image = await QRCode.toDataURL(`comfy-suishen:login:v1|${address}|${value}`, { width: 288 });
+    sendSuccess(response, { image, expiresAt }, requestId);
+    return;
+  }
 
   if (pathname === '/local/api/config') {
     if (method === 'GET') return getLocalConfig(response, requestId, deps);
@@ -323,6 +352,7 @@ async function getServiceStatus(response: ServerResponse, requestId: string, dep
       uptimeSeconds: Number.isFinite(startedMs) ? Math.max(0, Math.round((Date.now() - startedMs) / 1000)) : null
     },
     lan: {
+        p2pEnabled: deps.remote.enabled,
       addresses: lanIpv4Addresses().map((address) => `http://${address}:${deps.apiPort}`),
       apiPort: deps.apiPort,
       consolePort: deps.consolePort,

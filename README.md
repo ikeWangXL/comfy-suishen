@@ -18,7 +18,7 @@ https://github.com/user-attachments/assets/b1bc7f0f-bb8e-4f53-94bb-be2b8ace925b
 
 - **电脑**需要 64 位 Windows 10 或 11、Node.js 26 或更高版本，以及能正常出图的 ComfyUI。Server 启动时需要联网安装依赖。[Node.js 下载](https://nodejs.org/zh-cn/download)
 - **鸿蒙设备**需要系统支持 API 26.0.0 或更高版本。侧载时准备一根能传数据的 USB 线。[查看设备 API 版本](https://developer.huawei.com/consumer/cn/doc/harmonyos-releases/overview-2600)
-- **日常使用**时，手机和电脑连在同一个局域网，电脑上的 ComfyUI 和 Server 都要开着。
+- **选入口**：电脑本机或同一局域网内优先用 Web，免安装客户端。手机使用流量或其他网络时，使用鸿蒙 App 的外网扫码直连。两种方式都需要电脑上的 Server 和 ComfyUI 正在运行。
 
 ## 启动 Windows Server
 
@@ -32,7 +32,9 @@ https://github.com/user-attachments/assets/b1bc7f0f-bb8e-4f53-94bb-be2b8ace925b
 
 在 GitHub 的 **Releases** 里下载 `Comfy-Suishen-unsigned.hap`，用 Windows 电脑签名并安装到鸿蒙设备。[鸿蒙 App 安装说明](md/鸿蒙%20App%20安装说明.md)
 
-打开 App，输入刚才复制的手机连接地址，用控制台的账号登录。[鸿蒙 App 操作手册](md/鸿蒙%20App%20操作手册.md)
+在电脑控制台的「概览 → 手机连接地址」点「生成登录码」，再用 App 的「扫码登录」扫描，即可进入首页。也可以手动输入服务地址、账号和密码登录。[鸿蒙 App 操作手册](md/鸿蒙%20App%20操作手册.md)
+
+手机使用流量时，新版 App 可试用同一位置的「外网扫码」。首次登录也可以直接用流量，是否能连通取决于两端网络是否允许 P2P 直连。
 
 如果生成页没有工作流，到控制台「图库与档案」上传从 ComfyUI 导出的 API 格式 JSON。需要在手机上调整参数时，可以对照示例给工作流加标记。[下载参考工作流](https://github.com/ikeWangXL/comfy-suishen/releases/download/v1.0.0-preview/Comfy-Suishen-Workflow-v1.1.json) · [工作流适配指南](md/ComfyUI%20工作流适配指南.md)
 

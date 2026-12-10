@@ -20,6 +20,8 @@ export interface ServerConfig {
   comfyBaseUrl: string;
   galleryRoot: string;
   autoStart: boolean;
+  comfyAutoStart: boolean;
+  comfyAppPath: string;
   ai: AiConfig;
 }
 
@@ -47,6 +49,9 @@ export function defaultConfig(): ServerConfig {
     // 新装默认未配置图库（SERVER §10.1）；V1 升级保留既有值。
     galleryRoot: '',
     autoStart: false,
+    // 随服务启动 ComfyUI：comfyAppPath 指向 Comfy Desktop 可执行文件，空串表示不拉起。
+    comfyAutoStart: false,
+    comfyAppPath: '',
     ai: {
       enabled: false,
       endpoint: '',

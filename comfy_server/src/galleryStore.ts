@@ -4,7 +4,7 @@ import { basename, extname, isAbsolute, relative, resolve, sep } from 'node:path
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { AppDatabase, ImageRecord } from './database.js';
+import type { AppDatabase, GalleryFilters, ImageRecord } from './database.js';
 import { assertPathWritable, assertRealDirectoryTree } from './storage/filesystem.js';
 import { httpError } from './http/errors.js';
 
@@ -195,9 +195,9 @@ export class GalleryStore {
     return { ...result, items: result.items.map(item => this.withPaths(item)) };
   }
 
-  listOffset(offset: number, pageSize = 30, folderName?: string): { items: GalleryImage[]; page: number; pageSize: number; total: number } {
+  listOffset(offset: number, pageSize = 30, folderName?: string, filters?: GalleryFilters): { items: GalleryImage[]; page: number; pageSize: number; total: number } {
     if (!this.isConfigured()) return { items: [], page: 1, pageSize, total: 0 };
-    const result = this.database.listImages(1, pageSize, folderName, offset, this.root);
+    const result = this.database.listImages(1, pageSize, folderName, offset, this.root, filters);
     return { ...result, items: result.items.map(item => this.withPaths(item)) };
   }
 

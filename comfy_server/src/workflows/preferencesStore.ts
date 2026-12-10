@@ -1,5 +1,7 @@
+import { readLoraList } from './loraList.js';
 import type { AppDatabase, WorkflowProfileRecord } from '../database.js';
 import { httpError } from '../http/errors.js';
+import { globalPromptText, listExpansionPrompts } from '../expansionPrompts.js';
 import type { ParameterType, ParsedLora, ParsedParameter } from './profileStore.js';
 
 /**
@@ -17,7 +19,9 @@ const PARAM_KEY_PREFIX = 'param:';
 const LORA_KEY_PREFIX = 'lora:';
 
 export interface PreferencesResponse {
+  replaceLoras: boolean;
   workflowRevision: string;
+  globalPromptId: string;
   aiSystemPrompt: string;
   parameters: Array<{ nodeId: number | string; inputName: string; value: unknown }>;
   loras: ParsedLora[];
@@ -38,9 +42,20 @@ export class PreferencesStore {
   getPreferences(profile: WorkflowProfileRecord): PreferencesResponse {
     const rows = this.database.getWorkflowPreferenceRows(profile.id, profile.revision);
     let aiSystemPrompt = '';
+    let globalPromptId = '';
     const parameters: PreferencesResponse['parameters'] = [];
     const loras: ParsedLora[] = [];
+    let replaceLoras = false;
     for (const row of rows) {
+      if (row.prefKey === 'loraList') {
+        replaceLoras = true;
+        loras.push(...readLoraList(row.value, profile.analysis.loras));
+        continue;
+      }
+      if (row.prefKey === 'globalPromptId') {
+        globalPromptId = listExpansionPrompts(this.database).find(item => item.id === row.value)?.id ?? '';
+        continue;
+      }
       if (row.prefKey === AI_SYSTEM_PROMPT_KEY) {
         if (typeof row.value === 'string') aiSystemPrompt = row.value;
         continue;
@@ -60,7 +75,7 @@ export class PreferencesStore {
         }
       }
     }
-    return { workflowRevision: profile.revision, aiSystemPrompt, parameters, loras };
+    return { replaceLoras, workflowRevision: profile.revision, globalPromptId, aiSystemPrompt, parameters, loras };
   }
 
   /** PUT 全量替换（§6.3 last-write-wins）；域校验失败抛 400/409/422，写入后返回与 GET 对称的响应。 */
@@ -86,14 +101,31 @@ export class PreferencesStore {
     }
 
     const entries: Array<{ prefKey: string; value: unknown }> = [];
+    const globalText = globalPromptText(this.database, record.globalPromptId);
+    const saved = globalText === undefined ? undefined : this.getPreferences(profile);
+    if (saved) {
+      aiSystemPrompt = saved.aiSystemPrompt;
+      entries.push({ prefKey: 'globalPromptId', value: record.globalPromptId });
+    }
     const parametersRaw = record.parameters ?? [];
     if (!Array.isArray(parametersRaw)) throw httpError('INVALID_REQUEST', 'parameters 必须是数组。');
+    const localPromptKeys = new Set(profile.analysis.parameters.filter(p => p.name === 'ai扩写提示词')
+      .map(p => PARAM_KEY_PREFIX + p.nodeId + ':' + p.inputName));
     for (const item of parametersRaw) {
-      entries.push(...parameterEntries(profile, item));
+      const [entry] = parameterEntries(profile, item);
+      if (!saved || !localPromptKeys.has(entry.prefKey)) entries.push(entry);
+    }
+    if (saved) {
+      for (const item of saved.parameters) {
+        const prefKey = PARAM_KEY_PREFIX + item.nodeId + ':' + item.inputName;
+        if (localPromptKeys.has(prefKey)) entries.push({ prefKey, value: item });
+      }
     }
     const lorasRaw = record.loras ?? [];
     if (!Array.isArray(lorasRaw)) throw httpError('INVALID_REQUEST', 'loras 必须是数组。');
-    for (const item of lorasRaw) {
+    if (record.replaceLoras === true) {
+      entries.push({ prefKey: 'loraList', value: readLoraList(lorasRaw, profile.analysis.loras) });
+    } else for (const item of lorasRaw) {
       entries.push(loraEntry(profile, item));
     }
     entries.push({ prefKey: AI_SYSTEM_PROMPT_KEY, value: aiSystemPrompt });

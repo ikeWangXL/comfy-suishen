@@ -14,6 +14,7 @@ import type {
   WorkflowReadonlyInfo
 } from './profileStore.js';
 import { computeWorkflowIdentity, parseNodeId } from './profileStore.js';
+import { resolveParameterRoles } from './roleResolver.js';
 
 // ---------- object_info 规格归一化 ----------
 
@@ -153,6 +154,7 @@ export function parseWorkflow(workflow: ApiWorkflow, specs: Map<string, ObjectIn
   const marks = collectMarks(workflow, issues);
 
   const parameters: ParsedParameter[] = [];
+  const rawEnumOptions = new Map<string, Array<string | number>>();
   const boundKeys = new Map<string, string>();
   for (const mark of marks) {
     const spec = specs.get(mark.node.class_type);
@@ -177,8 +179,12 @@ export function parseWorkflow(workflow: ApiWorkflow, specs: Map<string, ObjectIn
       continue;
     }
     boundKeys.set(bindingKey, mark.name);
-    buildParameter(mark, bound, parameters, issues);
+    buildParameter(mark, bound, parameters, issues, rawEnumOptions);
   }
+
+  // 角色终判：接线功能锚点为准（provisional 名称角色仅作回退），随后按最终角色修正 mode 与枚举短标签（§4.1-4）
+  resolveParameterRoles(workflow, parameters, issues);
+  applyFinalRoles(parameters, rawEnumOptions);
 
   const loras = scanLoras(workflow);
   const readonlyInfo = collectReadonlyInfo(workflow, issues);
@@ -364,7 +370,13 @@ function chooseInputName(contextNodeId: string, node: ApiWorkflowNode, markType:
   return candidates[0].name;
 }
 
-function buildParameter(mark: MarkedNode, bound: BoundInput, parameters: ParsedParameter[], issues: InspectionIssue[]): void {
+function buildParameter(
+  mark: MarkedNode,
+  bound: BoundInput,
+  parameters: ParsedParameter[],
+  issues: InspectionIssue[],
+  rawEnumOptions: Map<string, Array<string | number>>
+): void {
   const specOfInput = [...bound.spec.required, ...bound.spec.optional].find((s) => s.name === bound.inputName) ?? null;
   const inferred = inferParameterType(mark.markType, specOfInput);
   if (inferred === null) {
@@ -391,15 +403,11 @@ function buildParameter(mark: MarkedNode, bound: BoundInput, parameters: ParsedP
   };
 
   if (specOfInput?.kind === 'COMBO') {
+    // 先按原始枚举生成 options/displayValue；最终角色确定后由 applyFinalRoles 重建（§4.2 短标签映射）
     const options = specOfInput.options ?? [];
-    if (role === 'aspectRatio') {
-      // §4.2：比例短标签 ↔ 实际枚举值映射在 schema 产出时完成；无对应枚举值的短标签不进 options
-      param.options = buildAspectOptions(options);
-      param.displayValue = shortLabelForValue(String(value), param.options) ?? String(value);
-    } else {
-      param.options = options.map((o) => ({ label: o, value: o }));
-      param.displayValue = String(value);
-    }
+    rawEnumOptions.set(mark.name, options);
+    param.options = options.map((o) => ({ label: o, value: o }));
+    param.displayValue = String(value);
   }
   if (specOfInput?.kind === 'INT' || specOfInput?.kind === 'FLOAT') {
     const constraints: ParameterConstraints = {};
@@ -423,6 +431,23 @@ function buildParameter(mark: MarkedNode, bound: BoundInput, parameters: ParsedP
   parameters.push(param);
 }
 
+/** 角色终判后的修正：mode 跟随最终 role；枚举参数按最终角色重建 options/displayValue（§4.2 短标签映射留在本文件）。 */
+function applyFinalRoles(parameters: ParsedParameter[], rawEnumOptions: Map<string, Array<string | number>>): void {
+  for (const param of parameters) {
+    param.mode = param.role === null ? 'professional' : 'quick';
+    const options = rawEnumOptions.get(param.key);
+    if (options === undefined) continue;
+    if (param.role === 'aspectRatio') {
+      // 比例短标签 ↔ 实际枚举值映射在 schema 产出时完成；无对应枚举值的短标签不进 options
+      param.options = buildAspectOptions(options);
+      param.displayValue = shortLabelForValue(String(param.value), param.options) ?? String(param.value);
+    } else {
+      param.options = options.map((o) => ({ label: String(o), value: String(o) }));
+      param.displayValue = String(param.value);
+    }
+  }
+}
+
 function inferParameterType(markType: string, spec: ObjectInfoInputSpec | null): ParameterType | null {
   if (markType !== 'unknown') return markType as ParameterType;
   switch (spec?.kind) {
@@ -435,7 +460,7 @@ function inferParameterType(markType: string, spec: ObjectInfoInputSpec | null):
   }
 }
 
-/** 普通模式角色按名称+类型识别（§4.1-4）；识别顺序：ai扩写 → 比例 → 像素/分辨率 → 提示词。 */
+/** provisional 角色按名称+类型识别（§4.1-4），终判由 roleResolver 按接线功能锚点覆盖；识别顺序：ai扩写 → 比例 → 像素/分辨率 → 提示词。 */
 function detectRole(name: string, type: ParameterType): ParameterRole | null {
   const lower = name.toLowerCase();
   const isAiNamed = lower.includes('ai扩写') || name.includes('AI扩写') || lower.includes('ai 扩写');

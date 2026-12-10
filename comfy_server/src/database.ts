@@ -245,6 +245,10 @@ function applyV1LegacyDataMigration(db: DatabaseSync): void {
 }
 
 /** Opens the server database and creates the minimal durable schema. */
+export interface GalleryFilters {
+  q?: string; workflow?: string; workflowName?: string; from?: string; until?: string; oldest?: boolean;
+}
+
 export class AppDatabase {
   readonly db: DatabaseSync;
   private readonly databasePath: string;
@@ -440,7 +444,15 @@ export class AppDatabase {
     }
   }
 
-  listImages(page = 1, pageSize = 30, folderName?: string, offsetOverride?: number, galleryRoot?: string): { items: ImageRecord[]; page: number; pageSize: number; total: number } {
+  galleryWorkflowNames(galleryRoot: string, folderName: string): string[] {
+    const rows = this.db.prepare(`SELECT DISTINCT json_extract(metadata_json, '$.workflowName') AS name
+      FROM images WHERE (gallery_root = ? COLLATE NOCASE OR gallery_root IS NULL)
+        AND folder_name = ? AND json_type(metadata_json, '$.workflowName') = 'text' AND trim(name) <> ''
+      ORDER BY name COLLATE NOCASE, name`).all(galleryRoot, folderName);
+    return rows.map(row => String(row.name));
+  }
+
+  listImages(page = 1, pageSize = 30, folderName?: string, offsetOverride?: number, galleryRoot?: string, filters: GalleryFilters = {}): { items: ImageRecord[]; page: number; pageSize: number; total: number } {
     const safePage = boundedInteger(page, 1, 2_147_483_647, 1);
     const safeSize = boundedInteger(pageSize, 1, 101, 30);
     const safeOffset = boundedInteger(offsetOverride ?? (safePage - 1) * safeSize, 0, 2_147_483_647, 0);
@@ -454,9 +466,29 @@ export class AppDatabase {
       conditions.push('folder_name = ?');
       values.push(folderName);
     }
+    if (filters.q) {
+      conditions.push(`(instr(lower(coalesce(prompt,'')),lower(?)) > 0 OR
+        instr(lower(coalesce(json_extract(metadata_json,'$.originalPrompt'),'')),lower(?)) > 0 OR
+        instr(lower(coalesce(json_extract(metadata_json,'$.finalPrompt'),'')),lower(?)) > 0)`);
+      values.push(filters.q, filters.q, filters.q);
+    }
+    if (filters.workflowName) {
+      conditions.push("json_extract(metadata_json,'$.workflowName') = ?");
+      values.push(filters.workflowName);
+    } else if (filters.workflow) {
+      conditions.push("instr(lower(json_extract(metadata_json,'$.workflowName')),lower(?)) > 0");
+      values.push(filters.workflow);
+    }
+    for (const [day, op] of [[filters.from, '>='], [filters.until, '<=']] as const) {
+      if (day) {
+        conditions.push(`date(created_at,'localtime') ${op} ?`);
+        values.push(day);
+      }
+    }
+    const order = filters.oldest ? 'ASC' : 'DESC';
     const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
     const totalRow = this.db.prepare(`SELECT COUNT(*) AS total FROM images${where}`).get(...values) as SqlRow;
-    const rows = this.db.prepare(`SELECT * FROM images${where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`)
+    const rows = this.db.prepare(`SELECT * FROM images${where} ORDER BY created_at ${order}, rowid ${order} LIMIT ? OFFSET ?`)
       .all(...values, safeSize, safeOffset) as SqlRow[];
     return { items: rows.map(rowToImage), page: safePage, pageSize: safeSize, total: Number(totalRow.total) };
   }

@@ -11,6 +11,7 @@ export const DEFAULT_OWNER_PASSWORD = 'admin';
  * 密码只存 scrypt 摘要，token 只存 sha256 摘要；多设备登录 = 多条 token 并存。
  */
 export class AccountStore {
+  private loginCode?: { value: string; expiresAt: number; issuerHash: string };
   constructor(private readonly database: AppDatabase) {}
 
   /** 每次启动调用：owner 未初始化时落 admin/admin；已初始化则原样保留（用户可能已改凭据）。 */
@@ -49,6 +50,20 @@ export class AccountStore {
 
   getUsername(): string | null {
     return this.database.getOwnerAccount()?.username ?? null;
+  }
+
+  issueLoginCode(consoleToken: string) {
+    const value = randomBytes(32).toString('base64url');
+    const expiresAt = Date.now() + 120_000;
+    this.loginCode = { value, expiresAt, issuerHash: hashToken(consoleToken) };
+    return { value, expiresAt };
+  }
+
+  consumeLoginCode(value: string): boolean {
+    const code = this.loginCode;
+    if (!code || code.value !== value) return false;
+    this.loginCode = undefined;
+    return Date.now() < code.expiresAt && this.database.hasAuthToken(code.issuerHash);
   }
 
   /** 32 字节 opaque token（base64url），DB 只存 sha256 摘要与签发时间。 */

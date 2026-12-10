@@ -251,10 +251,24 @@ function listGalleryImages(url: URL, response: ServerResponse, requestId: string
     throw httpError('INVALID_REQUEST', `limit 需在 1-${MAX_LIST_LIMIT} 之间。`);
   }
   const limit = Number(limitRaw);
-  const page = deps.gallery.listOffset(offset, limit, folderName);
+  const from = url.searchParams.get('from') || undefined;
+  const until = url.searchParams.get('until') || undefined;
+  for (const day of [from, until]) {
+    if (day && (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) ||
+      new Date(day).toISOString().slice(0, 10) !== day)) throw httpError('INVALID_REQUEST', '日期格式应为 YYYY-MM-DD。');
+  }
+  if (from && until && from > until) throw httpError('INVALID_REQUEST', '开始日期不能晚于结束日期。');
+  const page = deps.gallery.listOffset(offset, limit, folderName, {
+    q: url.searchParams.get('q')?.trim(), workflow: url.searchParams.get('workflow')?.trim(),
+    workflowName: url.searchParams.get('workflowName') ?? undefined,
+    from, until, oldest: url.searchParams.get('sort') === 'oldest'
+  });
   const hasMore = offset + page.items.length < page.total;
   sendSuccess(response, {
     items: page.items.map(imageListItem),
+    workflowNames: offset === 0 && url.searchParams.get('includeWorkflowNames') === '1'
+      ? (deps.gallery.isConfigured() ? deps.database.galleryWorkflowNames(deps.gallery.root, folderName) : [])
+      : undefined,
     total: page.total,
     nextCursor: hasMore ? String(offset + limit) : ''
   }, requestId);
@@ -264,7 +278,7 @@ function imageListItem(item: ImageRecord): Record<string, unknown> {
   const meta = recordMetadata(item);
   return {
     imageId: item.id,
-    aiExpansionMode: stringOrNull(meta.aiExpansionMode) ?? 'none',
+    aiExpansionMode: stringOrNull(meta.aiExpansionMode) ?? (meta.aiExpansionUsed === true ? 'custom_llm' : 'none'),
     thumbnailUrl: `${API_PREFIX}/gallery/images/${item.id}/thumbnail`,
     promptSummary: typeof item.prompt === 'string' ? item.prompt.slice(0, PROMPT_SUMMARY_LENGTH) : '',
     createdAt: item.createdAt ?? '',
@@ -358,7 +372,8 @@ async function getRegenerationDraft(
   if (!item) throw httpError('NOT_FOUND', '图片不存在或已被删除。');
   const meta = recordMetadata(item);
   await deps.catalog.refresh();
-  const profile = deps.catalog.store.getDefaultProfile();
+  const source = typeof meta.workflowId === 'string' ? deps.catalog.store.getProfile(meta.workflowId) : null;
+  const profile = source ?? deps.catalog.store.getDefaultProfile();
   const hasParameters = profile !== null && availableProfileModes(profile).length > 0;
 
   const restorable: Record<string, unknown> = {};
@@ -366,6 +381,12 @@ async function getRegenerationDraft(
   if (typeof meta.originalPrompt === 'string') restorable.originalPrompt = meta.originalPrompt;
   if (typeof meta.finalPrompt === 'string') restorable.finalPrompt = meta.finalPrompt;
 
+  if (source && meta.workflowMode === 'professional' && Array.isArray(meta.loras)) {
+    if (meta.workflowFingerprint === source.fingerprint) {
+      const saved = normalizeStoredLoras(meta.loras);
+      if (saved.every(l => l.nodeId !== null)) restorable.loras = saved;
+    } else incompatible.push({ field: 'loras', value: null, reason: '工作流已修改，未回填旧 LoRA 组合' });
+  }
   const ratioParam = profile?.analysis.parameters.find((parameter) => parameter.role === 'aspectRatio');
   if (typeof meta.aspectRatio === 'string' && meta.aspectRatio.length > 0) {
     const mappable = ratioParam?.options?.some((option) => option.label === meta.aspectRatio || option.value === meta.aspectRatio);

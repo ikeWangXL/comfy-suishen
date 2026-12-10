@@ -1,0 +1,1 @@
+import{J as e,a as t,h as n}from"./index-Bj6eP3dK.js";var r=n(`prompt-library`,()=>{let n=e([]),r=0;async function i(e=`GET`,i=``,a){let o=++r,s=await t(`/ai/prompts`+(i?`/`+i:``),e,a);return o===r&&(n.value=s.items),s.items}return{items:n,update:i}});export{r as t};

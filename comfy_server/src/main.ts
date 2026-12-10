@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { AppDatabase } from './database.js';
+import { RemoteAccess } from './p2p/remote.js';
+import { handleExpansionPrompts } from './expansionPrompts.js';
 import { getDatabasePath, loadConfig, saveConfig, type ServerConfig } from './config.js';
 import { protectSecret, unprotectSecret } from './secretStore.js';
 import { AiModelListError, aiBaseUrl, listAiModels, savedHeaders } from './aiExpansion.js';
@@ -16,6 +18,7 @@ import { handleAuthRoutes } from './auth/routes.js';
 import { ComfyClient } from './comfy/ComfyClient.js';
 import { handleLocalRoutes, recordDiagnostic } from './local/routes.js';
 import { BackupStore } from './backup.js';
+import { ensureComfyRunning } from './comfyLauncher.js';
 import { GalleryStore } from './galleryStore.js';
 import { handleStorageRoutes } from './storage/routes.js';
 import { handleWorkflowRoutes } from './workflows/routes.js';
@@ -31,6 +34,7 @@ const API_VERSION = '1.1';
 
 /** S8 接线：本机控制台域路由依赖（backup 持有 database；运行态切换经 gallery/comfy 引用生效）。 */
 interface LocalRoutesContext {
+  remote: RemoteAccess;
   gallery: GalleryStore;
   comfy: ComfyClient;
   backup: BackupStore;
@@ -89,6 +93,10 @@ async function main(): Promise<void> {
   }
 
   const events = createEventsChannel(async (token) => accountStore.verifyToken(token));
+  const apiHost = config.host === '0.0.0.0' ? '127.0.0.1' :
+    config.host === '::' ? '[::1]' : config.host.includes(':') ? '[' + config.host + ']' : config.host;
+  const remote = new RemoteAccess(database, `http://${apiHost}:${config.apiPort}`, token => accountStore.verifyToken(token));
+  await remote.restore().catch(() => recordDiagnostic('server', 'error', '外网配对密钥读取失败，请在本机控制台重新生成外网码。'));
   const comfy = new ComfyClient(config.comfyBaseUrl);
   const catalog = new WorkflowCatalog(database, comfy, events.emit);
   const stopWatchingWorkflows = catalog.watch();
@@ -103,6 +111,7 @@ async function main(): Promise<void> {
     storage: { database, gallery, events, catalog },
     jobs: { queue: jobQueue, database, gallery, comfy, catalog },
     local: {
+      remote,
       gallery,
       comfy,
       backup,
@@ -137,6 +146,9 @@ async function main(): Promise<void> {
     recordDiagnostic('server', 'info', `服务已启动：API ${config.host}:${config.apiPort}，控制台 http://127.0.0.1:${config.port}/。`);
   });
 
+  // ComfyUI 随服务启动（配置 comfyAutoStart）：已在运行则跳过，未运行后台拉起 Comfy Desktop。
+  void ensureComfyRunning(config).catch((error: unknown) => console.error('[comfy] 拉起 ComfyUI 失败：', error));
+
   // 重启恢复（SERVER §9.2）：queued 重提交、running/cancelling 先对账。
   void jobQueue.enqueueForRecovery();
 
@@ -153,6 +165,7 @@ async function main(): Promise<void> {
   }, 30_000);
 
   const shutdown = (): void => {
+    remote.close();
     clearInterval(statusTimer);
     stopWatchingWorkflows();
     events.close();
@@ -404,6 +417,7 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, isCo
     if (pathname === '/local/api' || pathname.startsWith('/local/api/')) {
       await handleLocalRoutes(request, response, url, requestId, {
         verifyToken: async (token) => context.accountStore.verifyToken(token),
+        issueLoginCode: (token) => context.accountStore.issueLoginCode(token),
         ...context.local
       });
       return;
@@ -417,7 +431,7 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, isCo
     sendSuccess(response, { reachable: true, serverVersion: SERVER_VERSION, apiVersion: API_VERSION }, requestId);
     return;
   }
-  if (request.method === 'POST' && pathname === `${API_PREFIX}/auth/login`) {
+  if (request.method === 'POST' && (pathname === `${API_PREFIX}/auth/login` || pathname === `${API_PREFIX}/auth/qr-login`)) {
     await handleAuthRoutes(request, response, url, requestId, authDeps(context));
     return;
   }
@@ -428,7 +442,7 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, isCo
   }
 
   // 非豁免 /api/v1/* 一律先过 Bearer（无效/缺失 401，先于 404，不泄露端点存在性）。
-  // 鉴权豁免面（裁决 Q3）：GET /health、POST /auth/login，以及 gallery/images/:id/thumbnail 与 /file
+  // 免 Bearer 的入口为健康检查、两种登录和下面两个图库资源。
   // 两端点（静态资源直出，App Image 无法携带 header）——仅此两端点，其他端点不得复用豁免。
   const isGalleryAssetPath = /^\/api\/v1\/gallery\/images\/[^/]+\/(?:thumbnail|file)$/.test(pathname);
   await authenticateBearer(request, pathname, {
@@ -449,6 +463,8 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, isCo
     sendSuccess(response, await context.buildStatusSnapshot(), requestId);
     return;
   }
+  const promptRoute = /^\/api\/v1\/ai\/prompts(?:\/([a-f0-9-]+))?$/.exec(pathname);
+  if (promptRoute) return handleExpansionPrompts(request, response, requestId, context.workflows.database, promptRoute[1]);
   if (pathname === `${API_PREFIX}/ai/settings`) {
     if (request.method === 'GET') return getAiSettings(response, requestId);
     if (request.method === 'PUT') return putAiSettings(request, response, requestId);

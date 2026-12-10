@@ -251,7 +251,8 @@ function validateBackupContent(content: BackupContent): { config: ServerConfig; 
   const invalid = (reason: string): never => {
     throw httpError('BACKUP_INVALID', `备份内容结构无效：${reason}`);
   };
-  const config = content.config;
+  // 新增字段对旧备份兼容：缺席合法（loadConfig 会补默认值），存在则类型必须正确。
+  const config = content.config as ServerConfig & { comfyAutoStart?: boolean; comfyAppPath?: string };
   if (typeof config !== 'object' || config === null || Array.isArray(config)) invalid('config 缺失。');
   for (const field of ['host', 'comfyBaseUrl', 'galleryRoot'] as const) {
     if (typeof config[field] !== 'string') invalid(`config.${field} 必须是字符串。`);
@@ -260,6 +261,8 @@ function validateBackupContent(content: BackupContent): { config: ServerConfig; 
     if (typeof config[field] !== 'number' || !Number.isInteger(config[field])) invalid(`config.${field} 必须是整数。`);
   }
   if (typeof config.autoStart !== 'boolean') invalid('config.autoStart 必须是布尔值。');
+  if (config.comfyAutoStart !== undefined && typeof config.comfyAutoStart !== 'boolean') invalid('config.comfyAutoStart 必须是布尔值。');
+  if (config.comfyAppPath !== undefined && typeof config.comfyAppPath !== 'string') invalid('config.comfyAppPath 必须是字符串。');
   if (typeof config.ai !== 'object' || config.ai === null) invalid('config.ai 缺失。');
   const ai = config.ai;
   if (typeof ai.enabled !== 'boolean' || typeof ai.endpoint !== 'string' || typeof ai.model !== 'string') {

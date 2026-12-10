@@ -11,6 +11,41 @@ let drives=[];
 let inspection=null;
 let backups=[];
 let refreshTimer=0;
+const loginCodeDialog=$('#loginCodeDialog');
+let loginCodeTimer;
+let loginCodeRequest=0;
+async function refreshLoginCode() {
+  const request=++loginCodeRequest;
+  const button=$('#refreshLoginCode');
+  const image=$('#loginCodeImage');
+  const hint=$('#loginCodeHint');
+  clearTimeout(loginCodeTimer);
+  image.hidden=true;
+  hint.textContent='正在生成…';
+  button.disabled=true;
+  try {
+    const result=await api('/local/api/login-code',{method:'POST',body:JSON.stringify({address:loginCodeDialog.dataset.address})});
+    if(request!==loginCodeRequest) return;
+    image.src=result.image;
+    image.hidden=false;
+    hint.textContent=(loginCodeDialog.dataset.address==='p2p'?'手机可直接使用流量扫码。':'在 App 中点「扫码登录」。')+'登录码两分钟内有效，仅可使用一次。';
+    loginCodeTimer=setTimeout(()=>{
+      image.hidden=true;
+      hint.textContent='登录码已过期，请重新生成。';
+    },Math.max(0,result.expiresAt-Date.now()));
+  } catch(error) {
+    if(request===loginCodeRequest) hint.textContent=error.message;
+  } finally {
+    if(request===loginCodeRequest) button.disabled=false;
+  }
+}
+$('#refreshLoginCode').addEventListener('click',refreshLoginCode);
+$('#closeLoginCode').addEventListener('click',()=>loginCodeDialog.close());
+loginCodeDialog.addEventListener('close',()=>{
+  ++loginCodeRequest;
+  clearTimeout(loginCodeTimer);
+  $('#loginCodeImage').removeAttribute('src');
+});
 const viewNames={overview:['运行概览','Server、ComfyUI 与图库当前状态'],services:['服务与连接','ComfyUI、AI、账号与启动方式'],content:['图库与档案','存储位置、空间与工作流配置档'],diagnostics:['备份与诊断','本机备份、恢复与脱敏日志']};
 function toast(message){const el=$('#toast');el.textContent=message;el.classList.add('on');clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove('on'),2800);}
 function escapeHtml(value){return String(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
@@ -27,6 +62,7 @@ async function api(path,options={}){
   return body.data??body;
 }
 function showLogin(message=''){
+  if(loginCodeDialog.open) loginCodeDialog.close();
   let layer=$('#loginLayer');
   if(!layer){layer=document.createElement('div');layer.id='loginLayer';layer.className='login-layer';layer.innerHTML='<form class="login-card" id="loginForm"><div class="brand-mark">C</div><div class="eyebrow">COMFY / SERVER</div><h1>电脑服务控制台</h1><p class="hint">仅本机访问 · 使用 App 共用的 owner 账号</p><label class="field"><span>用户名</span><input id="loginName" autocomplete="username" value="admin" required></label><label class="field"><span>密码</span><input id="loginPassword" type="password" autocomplete="current-password" required></label><div class="alert error" id="loginMessage" hidden></div><button class="btn primary" type="submit">登录</button><p class="hint">首次使用默认账号 admin / admin</p></form>';document.body.append(layer);$('#loginForm').addEventListener('submit',login);}
   layer.hidden=false;const msg=$('#loginMessage');msg.textContent=message;msg.hidden=!message;$('#loginPassword').value='';$('#loginName').focus();
@@ -39,16 +75,24 @@ $('#logoutBtn').addEventListener('click',logout);
 async function copyAddress(address){try{await navigator.clipboard.writeText(address);toast('局域网地址已复制');}catch{toast('请手动复制地址：'+address);}}
 function renderOverview(status,service,config,workflows){
   const storage=status.storage||{};const comfy=status.comfy||{};const queue=status.queue||{};const defaultName=(workflows.items||[]).find(item=>item.isDefault)?.name||'未设置';
-  const lane=(service.lan?.addresses||[]).map(address=>'<div class="row"><div class="row-copy"><span class="row-label">'+escapeHtml(address)+'</span><span class="row-desc">手机在设置或登录页输入此地址；无需二维码或配对码。</span></div><button class="btn" data-copy="'+escapeHtml(address)+'">复制地址</button></div>').join('')||'<p class="hint">未发现局域网地址。</p>';
+  const lane=(service.lan?.addresses||[]).map(address=>'<div class="row"><div class="row-copy"><span class="row-label">'+escapeHtml(address)+'</span><span class="row-desc">同一局域网内可用浏览器访问</span></div><a class="btn" target="_blank" rel="noopener" href="'+escapeHtml(address)+'">打开 Web</a><button class="btn" data-copy="'+escapeHtml(address)+'">复制地址</button><button class="btn primary" data-login-code="'+escapeHtml(address)+'">生成登录码</button></div>').join('')||'<p class="hint">未发现局域网地址。</p>';
   $('#overviewPanel').innerHTML='<div class="card-grid">'+
     '<article class="card"><div class="card-head"><h2>电脑服务</h2><span>'+escapeHtml(service.server?.version||'')+' · API '+escapeHtml(service.server?.apiVersion||'')+'</span></div><div class="status-line">运行正常</div><div class="metric-sub">API 端口 '+escapeHtml(service.lan?.apiPort??'—')+' · 已运行 '+escapeHtml(Math.floor((service.server?.uptimeSeconds||0)/3600)+' 小时')+'</div></article>'+
     '<article class="card"><div class="card-head"><h2>ComfyUI</h2><span>最近检查 '+escapeHtml(localDate(comfy.lastCheckedAt))+'</span></div><div class="status-line '+(comfy.connected?'':'error')+'">'+(comfy.connected?'已连接':'未连接')+'</div><div class="metric-sub">'+escapeHtml(comfy.baseUrl||'—')+' · '+escapeHtml(comfy.version||'版本未知')+'</div></article>'+
     '<article class="card"><div class="card-head"><h2>图库空间</h2><span>'+(storage.writable?'可写':'不可写')+'</span></div><div class="metric"><b>'+escapeHtml(bytes(storage.freeBytes))+'</b><span>可用</span></div><div class="meter"><span style="width:'+escapeHtml(storage.totalBytes?Math.min(100,Math.max(0,100*storage.freeBytes/storage.totalBytes)):0)+'%"></span></div><div class="metric-sub">'+escapeHtml(storage.rootDisplay||'未配置图库目录')+' · 共 '+escapeHtml(bytes(storage.totalBytes))+'</div></article>'+
     '<article class="card"><div class="card-head"><h2>工作流配置档</h2><span>'+escapeHtml(workflows.items?.length||0)+' 个档案</span></div><div class="metric"><b>'+escapeHtml(defaultName)+'</b><span>默认</span></div><div class="metric-sub">'+escapeHtml((workflows.items||[]).filter(item=>(item.supportedModes||[]).length>0).length)+' 个可生成 · '+escapeHtml((workflows.items||[]).filter(item=>(item.supportedModes||[]).length===0).length)+' 个不可生成档案</div></article>'+
-    '<article class="card wide"><div class="card-head"><h2>手机连接地址</h2><span>仅可信局域网</span></div>'+lane+'</article>'+
+    '<article class="card wide"><div class="card-head"><h2>手机连接地址</h2></div>'+lane+
+    '<div class="row"><div class="row-copy"><span class="row-label">鸿蒙 App 外网直连 · 实验</span><span class="row-desc">使用公共信令协商直连，无需同一 Wi-Fi。部分网络会阻止直连。</span></div>'+
+    (service.lan?.p2pEnabled?'<button class="btn" id="stopP2p">关闭外网直连</button>':'')+'<button class="btn primary" data-login-code="p2p">外网扫码</button></div></article>'+
     '<article class="card"><div class="card-head"><h2>当前用户登录自启</h2><span>autoStart</span></div><div class="row"><div class="row-copy"><span class="row-label">Windows 登录后启动服务</span><span class="row-desc">不修改 ComfyUI 自身的启动方式</span></div><label class="switch"><input type="checkbox" data-action="autostart" aria-label="Windows 登录后启动服务"><span class="track"><span class="knob"></span></span></label></div></article>'+
     '<article class="card"><div class="card-head"><h2>当前队列</h2><span>状态快照</span></div><div class="metric"><b>'+escapeHtml(queue.runningJobId?'有任务运行':'空闲')+'</b><span>'+escapeHtml(queue.pendingJobs||0)+' 等待</span></div><div class="metric-sub">App 断线不会取消任务，重连后从 REST 恢复状态。</div></article></div>';
   $$('[data-copy]').forEach(btn=>btn.addEventListener('click',()=>copyAddress(btn.dataset.copy)));
+  $('#stopP2p')?.addEventListener('click',async()=>{try{await api('/local/api/p2p/off',{method:'POST'});await refreshAll();}catch(error){toast(error.message);}});
+  $$('[data-login-code]').forEach(btn=>btn.addEventListener('click',()=>{
+    loginCodeDialog.dataset.address=btn.dataset.loginCode;
+    loginCodeDialog.showModal();
+    refreshLoginCode();
+  }));
   $$('[data-action="autostart"]').forEach(input=>{input.checked=Boolean(config.autoStart);input.addEventListener('change',async()=>{input.disabled=true;try{const result=await api('/local/api/service/autostart',{method:'PUT',body:JSON.stringify({enabled:input.checked})});$$('[data-action="autostart"]').forEach(other=>other.checked=result.enabled);toast(result.enabled?'已开启当前用户登录自启':'已关闭登录自启');}catch(error){input.checked=!input.checked;toast(error.message);}finally{input.disabled=false;}});});
 }
 function renderServices(service,config,ai,account){

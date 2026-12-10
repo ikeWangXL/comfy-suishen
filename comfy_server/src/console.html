@@ -28,7 +28,7 @@
           <article class="card"><div class="card-head"><h2>ComfyUI</h2><span>最近检查 14:20</span></div><div class="status-line">已连接</div><div class="metric-sub">http://127.0.0.1:8188 · 36 ms</div></article>
           <article class="card"><div class="card-head"><h2>图库空间</h2><span>可写</span></div><div class="metric"><b>128.6 GB</b><span>可用</span></div><div class="meter"><span></span></div><div class="metric-sub">D:\ComfyGallery · 共 465.7 GB</div></article>
           <article class="card"><div class="card-head"><h2>工作流配置档</h2><span>3 个档案</span></div><div class="metric"><b>人像写实</b><span>默认</span></div><div class="metric-sub">2 个可生成 · 1 个 V1 迁移档案</div></article>
-          <article class="card wide"><div class="card-head"><h2>手机连接地址</h2><span>仅可信局域网</span></div><div class="row"><div class="row-copy"><span class="row-label">http://192.168.1.20:8788</span><span class="row-desc">手机在设置或登录页输入此地址；无需二维码或配对码。</span></div><button class="btn" data-copy="http://192.168.1.20:8788">复制地址</button></div></article>
+          <article class="card wide"><div class="card-head"><h2>手机连接地址</h2><span>仅可信局域网</span></div><p class="hint">正在读取局域网地址…</p></article>
           <article class="card"><div class="card-head"><h2>当前用户登录自启</h2><span>autoStart</span></div><div class="row"><div class="row-copy"><span class="row-label">Windows 登录后启动服务</span><span class="row-desc">不修改 ComfyUI 自身的启动方式</span></div><label class="switch"><input type="checkbox" checked data-action="autostart" aria-label="Windows 登录后启动服务"><span class="track"><span class="knob"></span></span></label></div></article>
           <article class="card"><div class="card-head"><h2>当前队列</h2><span>实时同步</span></div><div class="metric"><b>1 运行</b><span>1 等待</span></div><div class="metric-sub">App 断线不会取消任务，重连后从 REST 恢复状态。</div></article>
         </div>
@@ -73,6 +73,12 @@
 </div>
 
 <script src="/console.js" defer></script>
+<dialog id="loginCodeDialog" aria-labelledby="loginCodeTitle">
+  <div class="card-head"><h2 id="loginCodeTitle">手机扫码登录</h2><button class="icon-btn" id="closeLoginCode" aria-label="关闭">✕</button></div>
+  <img id="loginCodeImage" alt="Comfy 随身一次性登录码" width="240" height="240">
+  <p class="hint" id="loginCodeHint" role="status"></p>
+  <button class="btn" id="refreshLoginCode">重新生成</button>
+</dialog>
 </body>
 </html>
 

@@ -1,6 +1,8 @@
+import { baseSampler } from './loraList.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { sendSuccess } from '../http/envelope.js';
 import { httpError } from '../http/errors.js';
+import { globalPromptText } from '../expansionPrompts.js';
 import { readJsonBody } from '../http/middleware.js';
 import type { AppDatabase, WorkflowProfileRecord } from '../database.js';
 import type { WorkflowCatalog } from './catalog.js';
@@ -208,6 +210,12 @@ async function getProfileDetail(
   const dependencies = await deps.comfy.inspectDependencies(profile.workflow);
   const specs = await loadObjectInfoSpecs(deps.comfy, true).catch(() => undefined);
   const analysis = withCurrentModelOptions(profile.workflow, profile.analysis, specs ?? new Map());
+  const sampler = baseSampler(profile.workflow);
+  const loraOptions = sampler ? specs?.get('LoraLoaderModelOnly')?.required.find(i => i.name === 'lora_name')?.options ?? [] : [];
+  const loraUnavailable = !specs ? '无法读取 ComfyUI 模型列表，请检查连接。' :
+    !sampler ? '无法识别此档案的基础采样阶段。' :
+    !specs.has('LoraLoaderModelOnly') ? 'ComfyUI 缺少模型专用 LoRA 加载节点。' :
+    !loraOptions.length ? 'ComfyUI 当前没有列出可用的 LoRA。' : '';
   const outputAvailable = !specs || (specs.has('PreviewImage') && imageOutputNodeIds(profile.workflow, specs).length > 0);
   sendSuccess(response, {
     workflowId: profile.id,
@@ -218,6 +226,7 @@ async function getProfileDetail(
     fingerprint: profile.fingerprint,
     parameters: analysis.parameters,
     loras: profile.analysis.loras,
+    loraOptions, loraUnavailable,
     dependencies: dependencyPayload(dependencies)
   }, requestId);
 }
@@ -406,13 +415,14 @@ async function aiExpand(
   }
   const config: AiConfig = (await loadConfig()).ai;
   const saved = preferences.getPreferences(profile);
-  const systemPrompt = typeof requestedSystemPrompt === 'string'
-    ? requestedSystemPrompt
-    : resolveSavedSystemPrompt(profile, saved);
+  const selectedId = recordField(body, 'globalPromptId') ?? (hasSystemPrompt ? '' : saved.globalPromptId);
+  const systemPrompt = globalPromptText(deps.database, selectedId) ??
+    (typeof requestedSystemPrompt === 'string' ? requestedSystemPrompt : resolveSavedSystemPrompt(profile, saved));
   try {
     const result = await expandPrompt(config, prompt, systemPrompt);
     sendSuccess(response, {
       expandedPrompt: result.expandedPrompt,
+      ...(selectedId ? { systemPrompt } : {}),
       providerName: result.providerName,
       model: result.model
     }, requestId);

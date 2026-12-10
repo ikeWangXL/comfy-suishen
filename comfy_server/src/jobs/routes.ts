@@ -1,3 +1,4 @@
+import { editLoraGraph, readLoraList } from '../workflows/loraList.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { sendSuccess } from '../http/envelope.js';
 import { httpError } from '../http/errors.js';
@@ -9,7 +10,8 @@ import {
   findSystemPromptParameters, imageOutputNodeIds, IMAGE_OUTPUT_REQUIRED, normalizeObjectInfo, resolvePrimitiveNumber,
   withCurrentModelOptions, type ObjectInfoNodeSpec
 } from '../workflows/schemaParser.js';
-import { assertSchemaParameterValue } from '../workflows/preferencesStore.js';
+import { assertSchemaParameterValue, PreferencesStore } from '../workflows/preferencesStore.js';
+import { globalPromptText } from '../expansionPrompts.js';
 import { validateChildDirectoryName } from '../storage/filesystem.js';
 import type { ApiWorkflow, WorkflowAnalysis } from '../workflows/profileStore.js';
 import { availableProfileModes } from '../workflows/profileStore.js';
@@ -158,25 +160,35 @@ async function createJob(
       throw httpError('INVALID_GENERATION_PARAMS', 'finalPrompt 与提示词参数值不一致（§8）。');
     }
   }
-  const loras = parseLoraSettings(record.loras, profile.analysis);
+  const replaceLoras = record.replaceLoras === true && mode === 'professional';
+  const loras = replaceLoras ? readLoraList(record.loras, profile.analysis.loras) : parseLoraSettings(record.loras, profile.analysis);
+  const availableLoras = specs.get('LoraLoaderModelOnly')?.required.find(i => i.name === 'lora_name')?.options;
+  for (const item of loras) {
+    if (typeof item.nodeId === 'number' && item.nodeId < 0 && !availableLoras?.includes(item.loraName)) {
+      throw httpError('DEPENDENCIES_MISSING', 'ComfyUI 中找不到 LoRA：' + item.loraName);
+    }
+  }
   assertGalleryReady(deps.gallery);
   const expansion = aiExpansionMode === 'comfyui_clip'
     ? inspectClipExpansion(profile.workflow, profile.analysis, specs)
     : null;
   const effectiveAiMode = expansion?.warning ? 'none' : aiExpansionMode as AiExpansionMode;
   let aiSystemPromptApplied: boolean | undefined;
-  if (effectiveAiMode === 'comfyui_clip' && hasAiSystemPrompt) {
+  const selectedId = effectiveAiMode === 'comfyui_clip' ? record.globalPromptId ??
+    (hasAiSystemPrompt ? '' : new PreferencesStore(deps.database).getPreferences(profile).globalPromptId) : '';
+  const systemPrompt = globalPromptText(deps.database, selectedId) ?? record.aiSystemPrompt;
+  if (effectiveAiMode === 'comfyui_clip' && typeof systemPrompt === 'string') {
     const systemPromptParameters = findSystemPromptParameters(profile.workflow, profile.analysis.parameters);
     for (const parameter of systemPromptParameters) {
       const existing = parameters.find((candidate) =>
         String(candidate.nodeId) === String(parameter.nodeId) && candidate.inputName === parameter.inputName);
       if (existing) {
-        existing.value = record.aiSystemPrompt;
+        existing.value = systemPrompt;
       } else {
         parameters.push({
           nodeId: parameter.nodeId,
           inputName: parameter.inputName,
-          value: record.aiSystemPrompt,
+          value: systemPrompt,
           role: parameter.role ?? undefined
         });
       }
@@ -184,7 +196,7 @@ async function createJob(
     aiSystemPromptApplied = systemPromptParameters.length > 0;
   }
   // ComfyUI 依赖段：object_info（LoRA 强度边界复核 + F3 gate 预检）。
-  const template = buildJobTemplate(profile.workflow, parameters, loras, expansion?.source ?? null, profile.analysis);
+  const template = buildJobTemplate(profile.workflow, parameters, loras, expansion?.source ?? null, profile.analysis, replaceLoras);
   assertLoraStrengthBounds(specs, loras);
 
   const report = await deps.comfy.inspectDependencies(template.workflow);
@@ -411,7 +423,8 @@ function buildJobTemplate(
   parameters: JobParameterRef[],
   loras: JobLoraSetting[],
   expansionSource: [string, number] | null,
-  analysis: WorkflowAnalysis
+  analysis: WorkflowAnalysis,
+  replaceLoras: boolean
 ): BuiltTemplate {
   const instance = structuredClone(workflow);
 
@@ -422,6 +435,7 @@ function buildJobTemplate(
     }
     node.inputs[parameter.inputName] = parameter.value;
   }
+  if (replaceLoras) editLoraGraph(instance, analysis.loras, loras);
   for (const lora of loras) {
     const node = instance[String(lora.nodeId)];
     if (!node || (node.class_type !== 'LoraLoader' && node.class_type !== 'LoraLoaderModelOnly')) {
@@ -527,7 +541,7 @@ function extractSamplerMetadata(instance: ApiWorkflow, loras: JobLoraSetting[]):
       const requested = loras.find((lora) => String(lora.nodeId) === nodeId);
       const templateStrength = resolvePrimitiveNumber(instance, node.inputs.strength_model) ?? 0;
       return {
-        nodeId: parseNodeIdSafe(nodeId),
+        nodeId: requested?.nodeId ?? parseNodeIdSafe(nodeId),
         loraName: typeof node.inputs.lora_name === 'string' ? node.inputs.lora_name : '',
         enabled: requested ? requested.enabled : true,
         strength: requested ? requested.strength : templateStrength

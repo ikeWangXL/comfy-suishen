@@ -44,6 +44,15 @@ function stringField(body: unknown, key: string): unknown {
 export async function handleAuthRoutes(request: IncomingMessage, response: ServerResponse, url: URL, requestId: string, deps: AuthRoutesDeps): Promise<void> {
   const pathname = url.pathname;
   if (request.method === 'POST' && pathname === `${API_PREFIX}/auth/login`) return login(request, response, requestId, deps);
+  if (request.method === 'POST' && pathname === `${API_PREFIX}/auth/qr-login`) {
+    const code = stringField(await readJsonBody(request, 1024), 'code');
+    if (typeof code !== 'string' || !deps.accountStore.consumeLoginCode(code)) {
+      throw httpError('LOGIN_FAILED', '登录码已失效，请在电脑控制台重新生成。');
+    }
+    const username = deps.accountStore.getUsername();
+    if (username === null) throw httpError('INTERNAL_ERROR', 'owner 账号未初始化。');
+    return sendLoginSession(request, response, requestId, deps, username, false);
+  }
   if (request.method === 'POST' && pathname === `${API_PREFIX}/auth/logout`) return logout(request, response, requestId, deps);
   if (request.method === 'GET' && pathname === `${API_PREFIX}/auth/account`) return getAccount(response, requestId, deps);
   if (request.method === 'PUT' && pathname === `${API_PREFIX}/auth/account`) return putAccount(request, response, requestId, deps);
@@ -67,6 +76,10 @@ async function login(request: IncomingMessage, response: ServerResponse, request
     // 登录失败不区分“用户名不存在”与“密码错误”（API §3）
     throw httpError('LOGIN_FAILED', '用户名或密码错误。');
   }
+  sendLoginSession(request, response, requestId, deps, username, web);
+}
+
+function sendLoginSession(request: IncomingMessage, response: ServerResponse, requestId: string, deps: AuthRoutesDeps, username: string, web: boolean): void {
   const accessToken = deps.accountStore.issueToken();
   if (web) setWebSession(request, response, accessToken);
   sendSuccess(response, {
